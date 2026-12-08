@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Test page</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f6f7f9; color: #1d2433; }
+  main { max-width: 640px; margin: 48px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #5b6475; margin: 0 0 24px; }
+  .card { background: #fff; border: 1px solid #e3e6ec; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5b6475; margin-bottom: 6px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; word-break: break-all; }
+  .ok { color: #137333; } .warn { color: #b06000; } .err { color: #c5221f; }
+  textarea, input { width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, monospace; font-size: 13px; padding: 8px; border: 1px solid #cfd4dc; border-radius: 6px; }
+  textarea { height: 70px; }
+  .row { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  button { background: #1d2433; color: #fff; border: 0; border-radius: 6px; padding: 9px 14px; font-size: 14px; cursor: pointer; }
+  button.secondary { background: #e3e6ec; color: #1d2433; }
+  ul#log { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+  ul#log li { padding: 6px 0; border-bottom: 1px solid #eef0f3; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Conversion test page</h1>
+  <p class="sub">Internal test landing page. Nothing to see here.</p>
+
+  <div class="card">
+    <div class="label">Click ID from the ad</div>
+    <div id="clid-status"></div>
+  </div>
+
+  <!-- Tester tools: shown only with ?test=1 in the URL, or after a click ID arrives and you open the page yourself -->
+  <div id="tools" class="hidden">
+    <div class="card">
+      <div class="label">Postback URL (paste once from NEXUS &gt; Tracking, Test Signup)</div>
+      <textarea id="tpl" placeholder="https://atp.nexus-network-systems.com/postback?t=...&goal=test_signup&clid={clid}&payout={payout}&currency=USD"></textarea>
+      <div class="row">
+        <button class="secondary" id="save">Save URL in this browser</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Fire a test conversion</div>
+      <div class="row">
+        <input id="payout" placeholder="payout (optional, e.g. 0)" style="max-width:220px">
+        <button id="fire">Sign up (test): fire pixel</button>
+      </div>
+      <div class="row">
+        <input id="manual" placeholder="or paste a click ID to use instead">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Log</div>
+      <ul id="log"></ul>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var fromUrl = params.get('clickid') || params.get('clid') || '';
+  var KEY_CLID = 'nx_test_clid', KEY_TPL = 'nx_test_tpl';
+
+  function store(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
+  function read(k) { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function storeLocal(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function readLocal(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+
+  // 1. Capture the click ID on first load (like a real advertiser site would)
+  if (fromUrl && fromUrl.indexOf('${') === -1 && fromUrl.indexOf('{') === -1) store(KEY_CLID, fromUrl);
+  var clid = read(KEY_CLID);
+
+  var s = document.getElementById('clid-status');
+  if (fromUrl && (fromUrl.indexOf('${') !== -1 || fromUrl.indexOf('{') !== -1)) {
+    s.innerHTML = '<span class="err">Macro was NOT replaced: </span><code></code>';
+    s.querySelector('code').textContent = fromUrl;
+  } else if (clid) {
+    s.innerHTML = '<span class="ok">Received: </span><code></code>';
+    s.querySelector('code').textContent = clid;
+  } else {
+    s.innerHTML = '<span class="warn">No click ID in the URL (expected ?clickid=...)</span>';
+  }
+
+  // 2. Tester tools only when asked for (?test=1), so normal visitors fire nothing
+  if (params.get('test') === '1' || read('nx_test_mode') === '1') {
+    store('nx_test_mode', '1');
+    document.getElementById('tools').classList.remove('hidden');
+  }
+
+  var tpl = document.getElementById('tpl');
+  tpl.value = readLocal(KEY_TPL);
+  document.getElementById('save').onclick = function () {
+    storeLocal(KEY_TPL, tpl.value.trim());
+    log('Postback URL saved in this browser.', 'ok');
+  };
+
+  document.getElementById('fire').onclick = function () {
+    var t = (tpl.value || readLocal(KEY_TPL)).trim();
+    var id = (document.getElementById('manual').value || clid).trim();
+    var payout = (document.getElementById('payout').value || '0').trim();
+    if (!t) { log('Paste the postback URL first.', 'err'); return; }
+    if (!id) { log('No click ID: open the page from the ad, or paste one.', 'err'); return; }
+    var url = t.replace('{clid}', encodeURIComponent(id))
+               .replace('{payout}', encodeURIComponent(payout))
+               .replace('{txid}', encodeURIComponent('test-' + Date.now()));
+    var img = new Image();
+    img.onload = function () { log('Pixel loaded (HTTP OK) for click ' + id + ' at ' + new Date().toISOString(), 'ok'); };
+    img.onerror = function () { log('Pixel request sent for click ' + id + ' at ' + new Date().toISOString() + ' (no image returned; check NEXUS Tracking for the event)', 'warn'); };
+    img.src = url;
+  };
+
+  function log(msg, cls) {
+    var li = document.createElement('li');
+    li.className = cls || '';
+    li.textContent = msg;
+    document.getElementById('log').prepend(li);
+  }
+})();
+</script>
+</body>
+</html>
