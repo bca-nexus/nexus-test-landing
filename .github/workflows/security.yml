@@ -1,0 +1,67 @@
+name: Security
+
+# Every pull request and push to main: gitleaks on the new commits fails on a leaked key, token or password.
+# Every night: the whole history of every branch. A
+# finding opens or updates the issue "Nightly security scan". Actions are pinned by commit and gitleaks by checksum, so a
+# hijacked release cannot run here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "56 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets:
+    name: Security / Secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          curl -sSfLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  gitleaks.tar.gz" | sha256sum -c -
+          tar xzf gitleaks.tar.gz -C "$RUNNER_TEMP" gitleaks
+      - name: Scan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) range="$BASE..$HEAD" ;;
+            push) range="$BEFORE..$GITHUB_SHA"; git cat-file -e "$BEFORE^{commit}" 2>/dev/null || range="--all" ;;
+            *) git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'; range="--all" ;;
+          esac
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --no-banner
+
+  report:
+    name: Security / Nightly report
+    if: always() && github.event_name == 'schedule'
+    needs: [secrets]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: "secrets=${{ needs.secrets.result }}"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULTS" in *failure*|*cancelled*) ;; *) echo "All clean: $RESULTS"; exit 0 ;; esac
+          title="Nightly security scan"
+          body="$(date -u +%F): $RESULTS. Details: $RUN"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"
+          else gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"; fi
